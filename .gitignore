@@ -1,0 +1,13 @@
+# Raw & processed datasets (train.csv is 109 MB > GitHub 100 MB limit)
+Fake.csv
+True.csv
+processed/
+
+# Cached embedding arrays (regenerated when running isot_embeddings.ipynb)
+embeddings/*.npy
+
+# Jupyter & Python
+.ipynb_checkpoints/
+__pycache__/
+*.pyc
+.DS_Store
