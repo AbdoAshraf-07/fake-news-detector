@@ -25,5 +25,3 @@ This repository contains the **Text Preprocessing** and **Text Embeddings** pipe
    pip install numpy pandas matplotlib scikit-learn nltk gensim sentence-transformers
    ```
 3. Run `isot_text_preprocessing.ipynb` first, then `isot_embeddings.ipynb`.
-   ##LSTM
-   | LSTM (learned) | 0.9631 | 0.9632 | 0.9796 | 0.9379 | 0.9583 | 0.9934 | 0.9925 | 0.9261 |
