@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.preprocessing import clean_light, preprocess_heavy
@@ -61,3 +62,28 @@ def test_api_loads_pickle_baseline(tmp_path):
     })
     assert result.status_code == 200
     assert result.json["primary"] == "TF-IDF + Logistic Regression"
+
+
+def test_app_does_not_open_browser_by_default(monkeypatch, tmp_path):
+    import app as launcher
+    from src import data, train
+
+    class StopServer(Exception):
+        pass
+
+    class StubApp:
+        def run(self, **kwargs):
+            raise StopServer
+
+    timer = lambda *args, **kwargs: pytest.fail("Browser timer should not be started")
+    monkeypatch.setattr(launcher, "ROOT", tmp_path)
+    monkeypatch.setattr(data, "ensure_raw", lambda path: None)
+    monkeypatch.setattr(data, "splits_exist", lambda path: True)
+    monkeypatch.setattr(train, "is_trained", lambda path: True)
+    monkeypatch.setattr("webapp.server.create_app", lambda path: StubApp())
+    monkeypatch.setattr(launcher.threading, "Timer", timer)
+    monkeypatch.setattr(launcher.webbrowser, "open", lambda url: pytest.fail("Browser should not open"))
+    monkeypatch.setattr(sys, "argv", ["app.py"])
+
+    with pytest.raises(StopServer):
+        launcher.main()

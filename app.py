@@ -4,9 +4,9 @@
   1. gets the ISOT dataset (data/raw/ if present, otherwise downloads it)
   2. cleans it and builds train/val/test splits (skipped if already done)
   3. trains the LSTM + a TF-IDF baseline and evaluates them (skipped if already done)
-  4. starts the web app and opens your browser
+  4. starts the web app without opening a browser tab
 """
-import argparse, os, sys, threading, time, warnings, webbrowser
+import argparse, os, sys, threading, warnings, webbrowser
 from pathlib import Path
 
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
@@ -30,7 +30,12 @@ def main():
     ap.add_argument("--batch-size", type=int, default=64)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=5000)
-    ap.add_argument("--no-browser", action="store_true")
+    browser = ap.add_mutually_exclusive_group()
+    browser.add_argument("--open-browser", dest="open_browser", action="store_true",
+                         help="open the app in your default browser")
+    browser.add_argument("--no-browser", dest="open_browser", action="store_false",
+                         help=argparse.SUPPRESS)
+    ap.set_defaults(open_browser=False)
     ap.add_argument("--no-serve", action="store_true", help="only prepare data and train")
     a = ap.parse_args()
 
@@ -67,7 +72,7 @@ def main():
     app = create_app(models)
     url = f"http://{a.host}:{a.port}"
     print(f"  open {url}   (Ctrl+C to stop)")
-    if not a.no_browser:
+    if a.open_browser:
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()
     try:
         app.run(host=a.host, port=a.port, threaded=True)
