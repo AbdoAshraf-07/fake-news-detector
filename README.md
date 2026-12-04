@@ -10,7 +10,7 @@ python app.py
 
 `python app.py` will: (1) get `Fake.csv` / `True.csv` (uses `data/raw/` if present, otherwise downloads them),
 (2) clean the text and build train/val/test splits, (3) train the LSTM and the baseline and evaluate both on the test set,
-(4) start the web app at http://127.0.0.1:5000 without opening a browser tab.
+(4) start the web app at http://127.0.0.1:5057 without opening a browser tab.
 Open that URL in your existing tab. Add `--open-browser` only if you want Python to launch a browser.
 Every step is skipped when its output already exists, so the next run starts the app in seconds.
 The TF-IDF baseline is stored as `models/baseline.pkl`; the LSTM stays in Keras' native

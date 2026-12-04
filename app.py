@@ -29,7 +29,7 @@ def main():
     ap.add_argument("--epochs", type=int, default=10)
     ap.add_argument("--batch-size", type=int, default=64)
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=5000)
+    ap.add_argument("--port", type=int, default=5057)
     browser = ap.add_mutually_exclusive_group()
     browser.add_argument("--open-browser", dest="open_browser", action="store_true",
                          help="open the app in your default browser")

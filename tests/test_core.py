@@ -73,6 +73,7 @@ def test_app_does_not_open_browser_by_default(monkeypatch, tmp_path):
 
     class StubApp:
         def run(self, **kwargs):
+            assert kwargs["port"] == 5057
             raise StopServer
 
     timer = lambda *args, **kwargs: pytest.fail("Browser timer should not be started")

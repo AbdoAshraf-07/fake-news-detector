@@ -23,7 +23,7 @@ button:disabled{opacity:.5;cursor:wait}
 button.ghost{background:transparent;color:var(--ink);border-color:var(--line)}
 button.link{padding:0;border:0;background:none;color:var(--ink);text-decoration:underline;font-weight:400}
 #count{margin-left:auto;color:var(--mute);font-size:.9rem}
-.samples{margin:14px 0 0;color:var(--mute);font-size:.92rem}
+.samples{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;margin:14px 0 0;color:var(--mute);font-size:.92rem}
 .empty,.err{color:var(--mute)}.err{color:var(--fake)}
 .stamp{display:inline-block;font:700 1.9rem/1 Georgia,serif;padding:10px 16px;border:4px double currentColor;border-radius:6px;transform:rotate(-2deg);margin:4px 0 18px}
 .stamp.fake,.fake{color:var(--fake)}.stamp.real,.real{color:var(--real)}
