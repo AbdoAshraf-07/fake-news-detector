@@ -1,7 +1,7 @@
 # Fake News Detector (ISOT)
 
 End-to-end fake news detection on the ISOT dataset: leakage-aware preprocessing, embedding and RNN experiments,
-a trained LSTM plus a TF-IDF baseline, and a web app. **One command runs everything:**
+a trained LSTM, the team's PyTorch BiRNN, a TF-IDF baseline, and a web app. **One command runs everything:**
 
 ```bash
 pip install -r requirements.txt     # Python 3.10 - 3.12
@@ -14,11 +14,13 @@ python app.py
 Open that URL in your existing tab. Add `--open-browser` only if you want Python to launch a browser.
 Every step is skipped when its output already exists, so the next run starts the app in seconds.
 The TF-IDF baseline is stored as `models/baseline.pkl`; the LSTM stays in Keras' native
-`models/lstm_model.keras` format. Only load the pickle file from a trusted source.
+`models/lstm_model.keras` format; the BiRNN checkpoint is `models/best_model.pt.zip`.
+The pipeline rebuilds its matching vocabulary from `data/processed/train.csv` and evaluates it on
+`test.csv` before serving. PyTorch loads the state-dict checkpoint with restricted weights-only loading.
 
 | Command | What it does |
 |---|---|
-| `python app.py` | full pipeline, then the app |
+| `python app.py` | full pipeline, evaluates all available models, then starts the app |
 | `python app.py --demo` | 1-minute check on synthetic data (kept in `demo_run/`, the UI shows a demo banner, scores are meaningless) |
 | `python app.py --retrain --epochs 15` | train again (e.g. more epochs) |
 | `python app.py --rebuild-data` | redo cleaning and splits |
@@ -53,8 +55,8 @@ tests/                   unit tests
 ```
 
 ## What the app shows
-Verdict from the LSTM, the baseline's verdict beside it, a warning when they disagree, the words that pushed the
-baseline toward fake or real, and the test-set metrics of both models.
+Verdicts from the LSTM, the BiRNN, and the baseline, a warning when they disagree, the words that pushed the
+baseline toward fake or real, and held-out test-set metrics for each available model.
 
 ## API
 - `GET /api/health`, `GET /api/metrics`
@@ -68,7 +70,7 @@ baseline toward fake or real, and the test-set metrics of both models.
 | Word2Vec (TF-IDF weighted) | 0.9484 | 0.9421 | 0.9894 | 0.8957 |
 | GloVe 100d (mean) | 0.9261 | 0.9168 | 0.9772 | 0.8506 |
 
-LSTM and baseline results are written to `results/final_results.csv` and `models/metrics.json` after training.
+LSTM, BiRNN, and baseline results are written to `results/final_results.csv` and `models/metrics.json`.
 
 ## Limits
 ISOT is easy: real articles come from Reuters, fake ones from flagged sites, so the classes differ in topic and style.

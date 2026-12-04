@@ -65,6 +65,11 @@ def main():
     else:
         print("  trained models found (use --retrain to train again)")
 
+    if not a.demo and (models / "best_model.pt.zip").is_file():
+        step("Integrating teammate BiRNN")
+        from src.birnn import integrate_checkpoint
+        integrate_checkpoint(proc, models, results)
+
     if a.no_serve:
         return
     step("4/4 Web app")

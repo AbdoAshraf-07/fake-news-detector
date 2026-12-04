@@ -17,6 +17,7 @@ def create_app(model_dir):
     @app.get("/api/health")
     def health():
         return jsonify(model_loaded=pred.ready, lstm=pred.lstm is not None, baseline=pred.base is not None,
+                       birnn=pred.birnn is not None,
                        demo=bool(pred.metrics and pred.metrics.get("demo")), errors=pred.errors)
 
     @app.get("/api/metrics")

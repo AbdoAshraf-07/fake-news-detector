@@ -13,7 +13,7 @@ class Predictor:
 
     def __init__(self, model_dir):
         d = Path(model_dir)
-        self.lstm = self.base = self.metrics = None
+        self.lstm = self.base = self.birnn = self.metrics = None
         self.errors, self.lock, self.max_len = [], threading.Lock(), MAX_LEN
         if (d / "lstm_model.keras").exists() and (d / "vocab.json").exists():
             try:
@@ -30,6 +30,13 @@ class Predictor:
                 self.names = np.array(self.base["vec"].get_feature_names_out())
             except Exception as e:
                 self.errors.append(f"Baseline: {type(e).__name__}: {e}")
+        if (d / "best_model.pt.zip").exists():
+            try:
+                from src.birnn import load_for_serving
+                self.birnn_bundle = load_for_serving(d)
+                self.birnn = self.birnn_bundle["model"]
+            except Exception as e:
+                self.errors.append(f"BiRNN: {type(e).__name__}: {e}")
         if (d / "metrics.json").exists():
             try:
                 with (d / "metrics.json").open(encoding="utf-8") as f:
@@ -41,7 +48,7 @@ class Predictor:
 
     @property
     def ready(self):
-        return self.lstm is not None or self.base is not None
+        return self.lstm is not None or self.base is not None or self.birnn is not None
 
     def _top_words(self, proc, k=6):
         X = self.base["vec"].transform([proc]).tocsr()
@@ -66,6 +73,9 @@ class Predictor:
         if self.base is not None:
             models[BASE_NAME] = float(self.base["lr"].predict_proba(self.base["vec"].transform([proc]))[0, 1])
             out["top_fake"], out["top_real"] = self._top_words(proc)
+        if self.birnn is not None:
+            from src.birnn import predict as predict_birnn
+            models["BiRNN"] = float(predict_birnn(self.birnn_bundle, [proc])[0])
         primary = LSTM_NAME if LSTM_NAME in models else BASE_NAME
         labels = {k: ("fake" if p >= 0.5 else "real") for k, p in models.items()}
         out.setdefault("unknown_rate", 0.0)

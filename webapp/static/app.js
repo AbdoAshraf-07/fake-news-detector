@@ -18,7 +18,7 @@ const words = s => (s.trim().match(/\S+/g) || []).length;
 const pct = x => (Math.min(0.99, Math.max(0.01, x)) * 100).toFixed(1) + "%";
 
 fetch("/api/health").then(r => r.json()).then(h => {
-  const names = [h.lstm && "LSTM", h.baseline && "baseline"].filter(Boolean).join(" + ");
+  const names = [h.lstm && "LSTM", h.baseline && "baseline", h.birnn && "BiRNN"].filter(Boolean).join(" + ");
   $("status").textContent = h.model_loaded ? "Ready: " + names : "No model loaded";
   $("status").className = "chip " + (h.model_loaded ? "ok" : "bad");
   $("demo").hidden = !h.demo;
