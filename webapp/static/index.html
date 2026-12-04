@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fake News Detector</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Does this story read like real news?</h1>
+  <p>Paste an article. Two models trained on the ISOT dataset score how closely it matches real or fake reporting.</p>
+  <span id="status" class="chip">Checking models...</span>
+  <p id="demo" class="demo" hidden>Demo mode: these models were trained on synthetic text. Scores are meaningless. Run <code>python app.py</code> for the real model.</p>
+</header>
+<main>
+  <section class="panel">
+    <label for="title">Headline</label>
+    <input id="title" autocomplete="off" placeholder="Optional">
+    <label for="text">Article text</label>
+    <textarea id="text" rows="13" placeholder="Paste the full article here (English)."></textarea>
+    <div class="row">
+      <button id="go">Analyze article</button>
+      <button id="clear" class="ghost">Clear</button>
+      <span id="count">0 words</span>
+    </div>
+    <div class="samples">
+      <button id="sample" class="ghost">Load a sample</button>
+      <span id="sample-status" class="note">Click to fill in a sample article.</span>
+    </div>
+  </section>
+  <section class="panel" id="result" aria-live="polite">
+    <p class="empty">Paste an article and press Analyze to see the verdict.</p>
+  </section>
+</main>
+<details id="perf" class="panel" hidden>
+  <summary>How good are the models? (held-out test set)</summary>
+  <div id="perfbody"></div>
+</details>
+<footer>The models learned the style of 2016-2017 US political news in ISOT. They do not check facts, so treat the score as a style signal, not proof.</footer>
+<script src="app.js"></script>
+</body>
+</html>
