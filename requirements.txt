@@ -1,0 +1,14 @@
+numpy
+pandas
+scikit-learn
+joblib
+nltk
+matplotlib
+flask>=3
+tensorflow>=2.16,<3
+kagglehub
+ipykernel
+nbconvert
+# embedding experiments in notebooks 02/03:
+gensim
+sentence-transformers
