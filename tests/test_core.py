@@ -34,3 +34,30 @@ def test_api_without_models(tmp_path):
     c = create_app(tmp_path).test_client()
     assert c.get("/api/health").json["model_loaded"] is False
     assert c.post("/api/predict", json={"text": "hello"}).status_code == 503
+
+
+def test_api_loads_pickle_baseline(tmp_path):
+    import pickle
+    from sklearn.feature_extraction.text import TfidfVectorizer
+    from sklearn.linear_model import LogisticRegression
+
+    texts = [
+        "officials announced new public transportation policy today",
+        "the government confirmed new transit plans this week",
+        "secret aliens control every government and market",
+        "miracle cure secretly replaces all public health services",
+    ]
+    labels = [0, 0, 1, 1]
+    vec = TfidfVectorizer().fit(texts)
+    lr = LogisticRegression().fit(vec.transform(texts), labels)
+    with open(tmp_path / "baseline.pkl", "wb") as f:
+        pickle.dump({"vec": vec, "lr": lr}, f)
+
+    c = create_app(tmp_path).test_client()
+    assert c.get("/api/health").json["baseline"] is True
+    result = c.post("/api/predict", json={
+        "title": "Local update",
+        "text": "The government announced new public transportation plans after a public meeting today.",
+    })
+    assert result.status_code == 200
+    assert result.json["primary"] == "TF-IDF + Logistic Regression"

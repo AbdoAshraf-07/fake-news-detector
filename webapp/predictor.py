@@ -1,4 +1,4 @@
-import json, threading, warnings
+import json, pickle, threading, warnings
 from pathlib import Path
 import numpy as np
 from src.encoding import MAX_LEN, encode
@@ -23,10 +23,10 @@ class Predictor:
                 self.lstm = keras.models.load_model(d / "lstm_model.keras", compile=False)
             except Exception as e:
                 self.errors.append(f"LSTM: {type(e).__name__}: {e}")
-        if (d / "baseline.joblib").exists():
+        if (d / "baseline.pkl").exists():
             try:
-                import joblib
-                self.base = joblib.load(d / "baseline.joblib")
+                with open(d / "baseline.pkl", "rb") as f:
+                    self.base = pickle.load(f)
                 self.names = np.array(self.base["vec"].get_feature_names_out())
             except Exception as e:
                 self.errors.append(f"Baseline: {type(e).__name__}: {e}")

@@ -1,7 +1,6 @@
 numpy
 pandas
 scikit-learn
-joblib
 nltk
 matplotlib
 flask>=3

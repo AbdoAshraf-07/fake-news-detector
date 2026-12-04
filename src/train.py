@@ -1,8 +1,8 @@
 """Train the LSTM and a TF-IDF + Logistic Regression baseline, evaluate both on the test split, save everything."""
-import json, time
+import json, pickle, time
 from datetime import datetime, timezone
 from pathlib import Path
-import numpy as np, pandas as pd, joblib
+import numpy as np, pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (accuracy_score, precision_score, recall_score, f1_score, roc_auc_score,
@@ -10,7 +10,7 @@ from sklearn.metrics import (accuracy_score, precision_score, recall_score, f1_s
 from src.encoding import VOCAB_SIZE, MAX_LEN, build_vocab, encode
 
 SEED = 42
-ARTIFACTS = ("lstm_model.keras", "vocab.json", "baseline.joblib", "metrics.json")
+ARTIFACTS = ("lstm_model.keras", "vocab.json", "baseline.pkl", "metrics.json")
 LSTM_NAME, BASE_NAME = "LSTM", "TF-IDF + Logistic Regression"
 
 
@@ -54,7 +54,8 @@ def run(proc_dir, model_dir, results_dir, epochs=10, batch_size=64, demo=False):
     lr = LogisticRegression(max_iter=1000, C=1.0).fit(vec.fit_transform(tr["text_proc"]), ytr)
     probs[BASE_NAME] = lr.predict_proba(vec.transform(te["text_proc"]))[:, 1]
     metrics["models"][BASE_NAME] = score(yte, probs[BASE_NAME])
-    joblib.dump({"vec": vec, "lr": lr}, model_dir / "baseline.joblib")
+    with open(model_dir / "baseline.pkl", "wb") as f:
+        pickle.dump({"vec": vec, "lr": lr}, f, protocol=pickle.HIGHEST_PROTOCOL)
     print(f"        test F1 = {metrics['models'][BASE_NAME]['f1']:.4f}")
 
     print("  [2/2] LSTM")
