@@ -17,6 +17,7 @@ def create_app(model_dir):
     @app.get("/api/health")
     def health():
         return jsonify(model_loaded=pred.ready, lstm=pred.lstm is not None, baseline=pred.base is not None,
+                       birnn=pred.birnn is not None,
                        demo=bool(pred.metrics and pred.metrics.get("demo")), errors=pred.errors)
 
     @app.get("/api/metrics")
@@ -27,7 +28,9 @@ def create_app(model_dir):
     def predict():
         if not pred.ready:
             return jsonify(error="No trained model found. Run: python app.py"), 503
-        d = request.get_json(silent=True) or {}
+        d = request.get_json(silent=True)
+        if not isinstance(d, dict):
+            return jsonify(error="Request body must be a JSON object."), 400
         text = str(d.get("text", "")).strip()
         if not text:
             return jsonify(error="Paste the article text first."), 400

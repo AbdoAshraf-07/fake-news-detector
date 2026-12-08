@@ -23,7 +23,7 @@ def _valid(path):
 
 def ensure_raw(raw_dir):
     raw_dir = Path(raw_dir); raw_dir.mkdir(parents=True, exist_ok=True)
-    missing = [f for f in RAW_FILES if not (raw_dir / f).exists()]
+    missing = [f for f in RAW_FILES if not _valid(raw_dir / f)]
     if not missing:
         return print("  raw files found:", raw_dir)
     try:                                              # 1) Kaggle (public dataset, no login needed)
@@ -47,7 +47,14 @@ def ensure_raw(raw_dir):
 
 def build_splits(raw_dir, out_dir):
     raw_dir, out_dir = Path(raw_dir), Path(out_dir)
-    true_df, fake_df = pd.read_csv(raw_dir / "True.csv"), pd.read_csv(raw_dir / "Fake.csv")
+    try:
+        true_df, fake_df = pd.read_csv(raw_dir / "True.csv"), pd.read_csv(raw_dir / "Fake.csv")
+    except (OSError, pd.errors.ParserError, UnicodeDecodeError) as exc:
+        raise ValueError(f"Could not read the raw dataset in {raw_dir}: {exc}") from exc
+    for filename, frame in (("True.csv", true_df), ("Fake.csv", fake_df)):
+        missing = {"title", "text"} - set(frame.columns)
+        if missing:
+            raise ValueError(f"{filename} is missing required column(s): {', '.join(sorted(missing))}")
     true_df["label"], fake_df["label"] = 0, 1
     df = pd.concat([true_df, fake_df], ignore_index=True)
     for c in ("title", "text"):
@@ -62,6 +69,8 @@ def build_splits(raw_dir, out_dir):
     print(f"  quality filters: {n0} -> {len(df)} rows; lemmatizing (1-3 min) ...")
     df["text_proc"] = df["content_clean"].map(preprocess_heavy)
     df = df[df["text_proc"].str.split().str.len() >= 5].reset_index(drop=True)
+    if df.empty or df["label"].nunique() != 2 or df["label"].value_counts().min() < 2:
+        raise ValueError("Not enough usable examples from both classes to create stratified train/val/test splits.")
     cols = ["content_clean", "text_proc", "label"]
     tv, test = train_test_split(df[cols], test_size=TEST_SIZE, stratify=df["label"], random_state=SEED)
     train, val = train_test_split(tv, test_size=VAL_SIZE / (1 - TEST_SIZE), stratify=tv["label"], random_state=SEED)
@@ -72,4 +81,14 @@ def build_splits(raw_dir, out_dir):
 
 
 def splits_exist(proc_dir):
-    return all((Path(proc_dir) / f"{n}.csv").exists() for n in ("train", "val", "test"))
+    try:
+        for name in ("train", "val", "test"):
+            path = Path(proc_dir) / f"{name}.csv"
+            if not path.is_file() or path.stat().st_size == 0:
+                return False
+            frame = pd.read_csv(path, nrows=2)
+            if not {"text_proc", "label"} <= set(frame.columns):
+                return False
+    except (OSError, pd.errors.ParserError, UnicodeDecodeError):
+        return False
+    return True

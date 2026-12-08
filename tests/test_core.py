@@ -62,6 +62,30 @@ def test_api_loads_pickle_baseline(tmp_path):
     })
     assert result.status_code == 200
     assert result.json["primary"] == "TF-IDF + Logistic Regression"
+    assert c.post("/api/predict", data="[]", content_type="application/json").status_code == 400
+
+
+def test_predict_uses_birnn_when_it_is_the_only_model(tmp_path, monkeypatch):
+    from webapp import predictor as predictor_module
+
+    monkeypatch.setattr(predictor_module, "clean_light", lambda text: text)
+    monkeypatch.setattr(predictor_module, "preprocess_heavy", lambda text: "one two three four five six")
+    monkeypatch.setattr("src.birnn.predict", lambda bundle, texts: [0.8])
+    pred = predictor_module.Predictor(tmp_path)
+    pred.birnn = object()
+    pred.birnn_bundle = {}
+
+    result = pred.predict("", "article text")
+
+    assert result["primary"] == "BiRNN"
+    assert result["label"] == "fake"
+
+
+def test_splits_exist_rejects_invalid_csv(tmp_path):
+    import pandas as pd
+    for name in ("train", "val", "test"):
+        pd.DataFrame({"wrong": ["value"]}).to_csv(tmp_path / f"{name}.csv", index=False)
+    assert data.splits_exist(tmp_path) is False
 
 
 def test_app_does_not_open_browser_by_default(monkeypatch, tmp_path):

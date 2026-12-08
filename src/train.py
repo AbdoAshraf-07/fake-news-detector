@@ -15,7 +15,7 @@ LSTM_NAME, BASE_NAME = "LSTM", "TF-IDF + Logistic Regression"
 
 
 def is_trained(model_dir):
-    return all((Path(model_dir) / a).exists() for a in ARTIFACTS)
+    return all((Path(model_dir) / a).is_file() and (Path(model_dir) / a).stat().st_size > 0 for a in ARTIFACTS)
 
 
 def score(y, p):
@@ -41,9 +41,28 @@ def _plots(results_dir, hist, probs, y):
 
 
 def run(proc_dir, model_dir, results_dir, epochs=10, batch_size=64, demo=False):
+    if not isinstance(epochs, int) or epochs < 1:
+        raise ValueError("epochs must be a positive integer")
+    if not isinstance(batch_size, int) or batch_size < 1:
+        raise ValueError("batch_size must be a positive integer")
     proc_dir, model_dir, results_dir = Path(proc_dir), Path(model_dir), Path(results_dir)
     model_dir.mkdir(parents=True, exist_ok=True); results_dir.mkdir(parents=True, exist_ok=True)
-    tr, va, te = [pd.read_csv(proc_dir / f"{n}.csv").fillna("") for n in ("train", "val", "test")]
+    try:
+        tr, va, te = [pd.read_csv(proc_dir / f"{n}.csv").fillna("") for n in ("train", "val", "test")]
+    except (OSError, pd.errors.ParserError, UnicodeDecodeError) as exc:
+        raise ValueError(f"Could not read processed train/val/test CSV files from {proc_dir}: {exc}") from exc
+    for name, frame in zip(("train", "val", "test"), (tr, va, te)):
+        if frame.empty or not {"text_proc", "label"} <= set(frame.columns):
+            raise ValueError(f"{name}.csv must be non-empty and contain text_proc and label columns")
+        labels = pd.to_numeric(frame["label"], errors="coerce")
+        if labels.isna().any() or not set(labels.unique()) <= {0, 1}:
+            raise ValueError(f"{name}.csv labels must contain only 0 and 1")
+        if labels.nunique() < 2:
+            raise ValueError(f"{name}.csv must contain both label classes")
+        frame["label"] = labels.astype("int32")
+        frame["text_proc"] = frame["text_proc"].astype(str).str.strip()
+        if frame["text_proc"].eq("").any():
+            raise ValueError(f"{name}.csv contains empty processed text")
     ytr, yva, yte = (d["label"].values for d in (tr, va, te))
     metrics = {"demo": demo, "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                "dataset": {"train": len(tr), "val": len(va), "test": len(te)}, "models": {}}

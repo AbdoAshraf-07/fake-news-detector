@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""One command does everything:  python app.py
+"""One command runs the data, model, and web-app pipeline:  python app.py
 
   1. gets the ISOT dataset (data/raw/ if present, otherwise downloads it)
   2. cleans it and builds train/val/test splits (skipped if already done)
-  3. trains the LSTM + a TF-IDF baseline and evaluates them (skipped if already done)
+  3. trains the LSTM + a TF-IDF baseline and integrates an available BiRNN checkpoint
   4. starts the web app without opening a browser tab
 """
 import argparse, os, sys, threading, warnings, webbrowser
@@ -64,6 +64,11 @@ def main():
         train.run(proc, models, results, epochs=a.epochs, batch_size=a.batch_size, demo=a.demo)
     else:
         print("  trained models found (use --retrain to train again)")
+
+    if not a.demo and (models / "best_model.pt.zip").is_file():
+        step("Integrating teammate BiRNN")
+        from src.birnn import integrate_checkpoint
+        integrate_checkpoint(proc, models, results)
 
     if a.no_serve:
         return
