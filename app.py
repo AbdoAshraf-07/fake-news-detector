@@ -3,7 +3,7 @@
 
   1. gets the ISOT dataset (data/raw/ if present, otherwise downloads it)
   2. cleans it and builds train/val/test splits (skipped if already done)
-  3. trains the LSTM + a TF-IDF baseline
+  3. trains the LSTM, TF-IDF baseline, and SBERT + SVM
   4. starts the web app without opening a browser tab
 """
 import argparse, json, os, pickle, sys, threading, warnings, webbrowser
@@ -39,6 +39,8 @@ class Predictor:
                 with (d / "vocab.json").open(encoding="utf-8") as f:
                     meta = json.load(f)
                 self.stoi, self.max_len = {w: i for i, w in enumerate(meta["vocab"])}, meta["max_len"]
+                self.lstm_threshold = float(meta.get("threshold", 0.5))
+                self.lstm_temperature = float(meta.get("temperature", 1.0))
                 self.lstm = keras.models.load_model(d / "lstm_model.keras", compile=False)
             except Exception as e:
                 self.errors.append(f"LSTM: {type(e).__name__}: {e}")
@@ -47,6 +49,7 @@ class Predictor:
                 with (d / "baseline.pkl").open("rb") as f:
                     self.base = pickle.load(f)
                 self.names = np.array(self.base["vec"].get_feature_names_out())
+                self.base_threshold = float(self.base.get("threshold", 0.5))
             except Exception as e:
                 self.errors.append(f"Baseline: {type(e).__name__}: {e}")
         if (d / "sbert_svm.joblib").exists():
@@ -65,8 +68,18 @@ class Predictor:
                     self.metrics["models"].pop("BiRNN", None)
                 if isinstance(self.metrics.get("extra_models"), dict):
                     self.metrics["extra_models"].pop("BiRNN", None)
+                self.validation_scores = {
+                    name: float(details["validation"].get("macro_f1", details["validation"].get("f1", 0.0)))
+                    for name, details in self.metrics.get("extra_models", {}).items()
+                    if name in (LSTM_NAME, BASE_NAME, "SBERT + SVM")
+                    and isinstance(details, dict)
+                    and isinstance(details.get("validation"), dict)
+                }
             except (OSError, json.JSONDecodeError, ValueError) as e:
                 self.errors.append(f"Metrics: {type(e).__name__}: {e}")
+                self.validation_scores = {}
+        else:
+            self.validation_scores = {}
 
     @property
     def ready(self):
@@ -75,8 +88,18 @@ class Predictor:
     def _top_words(self, proc, k=6):
         X = self.base["vec"].transform([proc]).tocsr()
         contrib = X.data * self.base["lr"].coef_[0][X.indices]
-        order = np.argsort(contrib)
-        word = lambda j: [str(self.names[X.indices[j]]), round(float(contrib[j]), 3)]
+        word_positions = np.array([
+            index for index, feature in enumerate(self.names[X.indices])
+            if not str(feature).startswith("char__")
+        ])
+        order = word_positions[np.argsort(contrib[word_positions])] if len(word_positions) else np.array([], dtype=int)
+
+        def word(position):
+            feature = str(self.names[X.indices[position]])
+            if feature.startswith("word__"):
+                feature = feature[len("word__"):]
+            return [feature, round(float(contrib[position]), 3)]
+
         return ([word(j) for j in order[::-1][:k] if contrib[j] > 0],
                 [word(j) for j in order[:k] if contrib[j] < 0])
 
@@ -90,21 +113,30 @@ class Predictor:
         if self.lstm is not None:
             x = encode([proc], self.stoi, self.max_len)
             with self.lock:
-                p = float(self.lstm.predict(x, verbose=0)[0][0])
+                raw_probability = float(self.lstm.predict(x, verbose=0)[0][0])
+            raw_probability = float(np.clip(raw_probability, 1e-6, 1 - 1e-6))
+            logit = np.log(raw_probability / (1 - raw_probability)) / self.lstm_temperature
+            p = float(1 / (1 + np.exp(-np.clip(logit, -40, 40))))
             models[LSTM_NAME] = p
             out["unknown_rate"] = float(np.mean([self.stoi.get(w, 1) == 1 for w in tokens[:self.max_len]]))
         if self.base is not None:
-            models[BASE_NAME] = float(self.base["lr"].predict_proba(self.base["vec"].transform([proc]))[0, 1])
-            out["top_fake"], out["top_real"] = self._top_words(proc)
+            models[BASE_NAME] = float(self.base["lr"].predict_proba(self.base["vec"].transform([content]))[0, 1])
+            out["top_fake"], out["top_real"] = self._top_words(content)
         if self.sbert_svm is not None:
             from src.sbert_svm import predict as predict_sbert_svm
             models["SBERT + SVM"] = predict_sbert_svm(self.sbert_svm, content)
         thresholds = {
-            "SBERT + SVM": self.sbert_svm["threshold"] if self.sbert_svm is not None else 0.5
+            LSTM_NAME: getattr(self, "lstm_threshold", 0.5),
+            BASE_NAME: getattr(self, "base_threshold", 0.5),
+            "SBERT + SVM": self.sbert_svm["threshold"] if self.sbert_svm is not None else 0.5,
         }
-        primary = LSTM_NAME if LSTM_NAME in models else (
-            BASE_NAME if BASE_NAME in models else "SBERT + SVM"
-        )
+        if self.validation_scores:
+            primary = max(
+                models,
+                key=lambda name: (self.validation_scores.get(name, -1.0), -[LSTM_NAME, BASE_NAME, "SBERT + SVM"].index(name)),
+            )
+        else:
+            primary = next(name for name in (LSTM_NAME, BASE_NAME, "SBERT + SVM") if name in models)
         labels = {
             name: ("fake" if probability >= thresholds.get(name, 0.5) else "real")
             for name, probability in models.items()
@@ -127,7 +159,12 @@ def create_app(model_dir):
     processed_dir = Path(model_dir).parent / "data" / "processed"
     recommender, recommendation_error = None, None
     try:
-        recommender = NewsRecommender(processed_dir)
+        semantic_encoder = pred.sbert_svm.get("encoder") if pred.sbert_svm is not None else None
+        recommender = NewsRecommender(
+            processed_dir,
+            encoder=semantic_encoder,
+            results_dir=Path(model_dir).parent / "results",
+        )
     except (OSError, ValueError) as exc:
         recommendation_error = f"{type(exc).__name__}: {exc}"
 
@@ -142,7 +179,9 @@ def create_app(model_dir):
                        demo=bool(pred.metrics and pred.metrics.get("demo")), errors=pred.errors,
                        recommendations_available=recommender is not None,
                        recommendation_documents=recommender.document_count if recommender else 0,
-                       recommendation_error=recommendation_error)
+                       recommendation_error=recommendation_error,
+                       recommendation_method=recommender.method if recommender else None,
+                       recommendation_warning=recommender.semantic_warning if recommender else None)
 
     @app.get("/api/metrics")
     def metrics():
@@ -217,8 +256,7 @@ def main():
     step("1/4 Dataset")
     if a.demo:
         from src.demo_data import make_demo
-        if not (raw / "True.csv").exists():
-            make_demo(raw)
+        make_demo(raw)
         print("  using synthetic demo data")
     else:
         data.ensure_raw(raw)
@@ -231,10 +269,18 @@ def main():
         print("  already done (use --rebuild-data to redo)")
 
     step("3/4 Training")
-    if a.retrain or not train.is_trained(models):
+    if a.retrain or not train.is_trained(models, proc):
         train.run(proc, models, results, epochs=a.epochs, batch_size=a.batch_size, demo=a.demo)
     else:
         print("  trained models found (use --retrain to train again)")
+
+    if not a.demo:
+        from src.sbert_svm import is_trained_for_splits, run as train_sbert_svm
+        step("3b/4 SBERT + SVM")
+        if a.retrain or not is_trained_for_splits(models, proc):
+            train_sbert_svm(proc, models, results)
+        else:
+            print("  trained model matches current chronological splits")
 
     if a.no_serve:
         return

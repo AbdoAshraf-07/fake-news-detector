@@ -1,0 +1,31 @@
+{
+  "strategy": "chronological-title-groups-v1",
+  "grouped_by": "normalized title",
+  "chronological_cutoffs": [
+    "2017-09-15T00:00:00+00:00",
+    "2017-11-04T00:00:00+00:00"
+  ],
+  "rows": {
+    "train": 27051,
+    "val": 5802,
+    "test": 5733
+  },
+  "excluded_invalid_dates": 10,
+  "class_distribution": {
+    "train": {
+      "real": 11017,
+      "fake": 16034,
+      "fake_ratio": 0.5927322464973569
+    },
+    "val": {
+      "real": 5092,
+      "fake": 710,
+      "fake_ratio": 0.12237159600137884
+    },
+    "test": {
+      "real": 5085,
+      "fake": 648,
+      "fake_ratio": 0.1130298273155416
+    }
+  }
+}

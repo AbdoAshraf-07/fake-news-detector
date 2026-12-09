@@ -9,10 +9,12 @@ python app.py
 ```
 
 `python app.py` will: (1) get `Fake.csv` / `True.csv` (uses `data/raw/` if present, otherwise downloads them),
-(2) clean the text and build train/val/test splits, (3) train the LSTM and the baseline and evaluate both on the test set,
+(2) clean the text and build chronological, title-grouped train/validation/test splits, (3) train the LSTM and
+word/character TF-IDF baseline, train SBERT + SVM, and evaluate each model on the held-out test set,
 (4) start the web app at http://127.0.0.1:5057 without opening a browser tab.
 Open that URL in your existing tab. Add `--open-browser` only if you want Python to launch a browser.
-Every step is skipped when its output already exists, so the next run starts the app in seconds.
+Existing outputs are reused only when they match the current split manifest and text fingerprints.
+The first startup can take a few minutes while the recommendation index is built.
 The TF-IDF baseline is stored as `models/baseline.pkl`; the LSTM stays in Keras' native
 `models/lstm_model.keras` format. Only load pickle/joblib model files from a trusted source.
 
@@ -28,7 +30,9 @@ The TF-IDF baseline is stored as `models/baseline.pkl`; the LSTM stays in Keras'
 | `python app.py --no-serve` | prepare data and train only |
 | `python -m pytest tests` | unit tests |
 
-Training the LSTM on CPU takes roughly 15-40 minutes on the full dataset (a GPU is much faster).
+On the current machine, the full CPU run took about 7 minutes for the LSTM; first-time SBERT
+embedding generation adds several more minutes. Timing depends on hardware and whether the verified
+embedding cache already exists.
 
 ## Run all research notebooks
 The `python app.py` pipeline does not run the comparison notebooks. To execute the notebooks manually, open
@@ -45,13 +49,13 @@ https://www.kaggle.com/datasets/clmentbisaillon/fake-and-real-news-dataset, put 
 app.py                   one-command pipeline, Flask API, and model prediction
 index.html               complete UI (HTML, CSS, and JavaScript in one file)
 src/preprocessing.py     cleaning (removes Reuters datelines, links, boilerplate to avoid label leakage)
-src/data.py              dataset download + stratified 70/15/15 splits
-src/encoding.py          vocabulary + token ids (used by training AND serving)
-src/train.py             LSTM + TF-IDF/LogReg training, metrics, plots
+src/data.py              dataset download + chronological, title-grouped splits
+src/encoding.py          word/character TF-IDF and LSTM token encoding
+src/train.py             regularized LSTM + TF-IDF/LogReg training, metrics, plots
 src/demo_data.py         synthetic data for --demo
 src/birnn.py             retained team-model loader (not loaded by the web app)
-src/recommender.py       TF-IDF content-based recommendations and random test samples
-src/sbert_svm.py         optional SBERT + SVM training and prediction
+src/recommender.py       hybrid TF-IDF/SBERT recommendations and random test samples
+src/sbert_svm.py         SBERT + SVM training and prediction
 notebooks/               the four team/model notebooks retained from the ZIP
 research_paper/          2026 paper replication, notebook, and comparison results
 data/  models/  results/ generated files (big files are git-ignored)
@@ -65,17 +69,24 @@ are active pipeline components; the old ZIP is a simpler snapshot and does not i
 and research features.
 
 ## What the app shows
-Verdicts from the LSTM, SBERT + SVM (when trained), and the baseline, a warning when they disagree,
+Verdicts from the LSTM, SBERT + SVM, and the baseline, a warning when they disagree,
 the words that pushed the baseline toward fake or real, and held-out test-set metrics for each available model.
 Use **Load random test article** to fill the form with an article from the held-out test split. **Find similar news**
-gets a ranked list of cleaned ISOT articles, ordered by TF-IDF cosine similarity to
-the input. This is content-based retrieval; the displayed real/fake labels are the dataset labels, not a fact-check.
+gets a ranked list of cleaned ISOT articles using word-bigram TF-IDF and, when a verified cache is available,
+Sentence-BERT similarity. This is content-based retrieval; the displayed real/fake labels are dataset labels,
+not a fact-check, and match scores are not probabilities.
 Collaborative filtering is not used because this dataset has no user-item ratings or interaction history.
 
 ## API
 - `GET /api/health`, `GET /api/metrics`, `GET /api/sample`
 - `POST /api/predict` with `{"title": "...", "text": "..."}` returns the verdict, per-model probabilities and top words
-- `POST /api/recommendations` with `{"title": "...", "text": "..."}` returns up to five similar dataset articles, ranked by text similarity
+- `POST /api/recommendations` with `{"title": "...", "text": "..."}` returns up to five similar dataset articles,
+  with ranking method and lexical/semantic score details where available
+
+The split groups normalized duplicate headlines and assigns date groups chronologically; exact 70/15/15 sizes
+are approximate. Model selection, thresholds, and calibration use validation data only. The test set is held out
+for final reporting. This reduces common leakage and tuning errors, but cannot eliminate overfitting or prove
+performance on publishers or datasets not represented in ISOT.
 
 ## Embedding experiments (test set, from notebook 02)
 | Embedding | Accuracy | F1 | ROC-AUC | MCC |
@@ -86,7 +97,7 @@ Collaborative filtering is not used because this dataset has no user-item rating
 | Word2Vec (TF-IDF weighted) | 0.9484 | 0.9421 | 0.9894 | 0.8957 |
 | GloVe 100d (mean) | 0.9261 | 0.9168 | 0.9772 | 0.8506 |
 
-LSTM, baseline, and optional SBERT + SVM results are written to `results/final_results.csv`
+LSTM, baseline, and SBERT + SVM results are written to `results/final_results.csv`
 and `models/metrics.json`. The SBERT-SVM training command selects scaling, regularization, and its
 fake-news decision threshold on the validation split, then evaluates once on the held-out test split.
 It saves `models/sbert_svm.joblib`; the web app loads it when present. The first run without

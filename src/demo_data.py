@@ -1,5 +1,6 @@
 """Synthetic ISOT-shaped files for --demo. The resulting model is NOT real; it only proves the pipeline runs."""
 import random
+from datetime import datetime, timedelta
 from pathlib import Path
 import pandas as pd
 
@@ -18,6 +19,8 @@ def make_demo(raw_dir, n=600, seed=42):
     raw_dir.mkdir(parents=True, exist_ok=True)
     rows = lambda pool, prefix: [{
         "title": " ".join(rng.choices(pool + NEUTRAL, k=6)).capitalize(),
-        "text": prefix + _article(rng, pool), "subject": "news", "date": "December 31, 2017"} for _ in range(n)]
+        "text": prefix + _article(rng, pool), "subject": "news",
+        "date": (datetime(2016, 1, 1) + timedelta(days=rng.randrange(730))).strftime("%B %d, %Y")
+    } for _ in range(n)]
     pd.DataFrame(rows(REAL, "WASHINGTON (Reuters) - ")).to_csv(raw_dir / "True.csv", index=False)
     pd.DataFrame(rows(FAKE, "")).to_csv(raw_dir / "Fake.csv", index=False)

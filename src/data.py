@@ -1,12 +1,21 @@
-"""Get the ISOT files and build leakage-free train/val/test splits (same logic as notebook 01)."""
-import shutil, urllib.request
+"""Get the ISOT files and build chronological, title-grouped train/val/test splits."""
+import hashlib
+import json
+import re
+import shutil
+import urllib.request
 from pathlib import Path
+
+import numpy as np
 import pandas as pd
-from sklearn.model_selection import train_test_split
+
 from src.preprocessing import clean_light, preprocess_heavy
 
-SEED, MIN_WORDS, TEST_SIZE, VAL_SIZE = 42, 20, 0.15, 0.15
+MIN_WORDS, TRAIN_SIZE, TRAIN_VAL_SIZE = 20, 0.70, 0.85
 RAW_FILES = ("Fake.csv", "True.csv")
+SPLIT_MANIFEST = "split_manifest.json"
+SPLIT_STRATEGY = "chronological-title-groups-v1"
+TITLE_KEY_RE = re.compile(r"[^a-z0-9]+")
 MIRROR = "https://huggingface.co/datasets/genesisqu/fake-real-news/resolve/main/{}"
 HELP = ("Could not download the dataset automatically.\n"
         "Download Fake.csv and True.csv from\n"
@@ -14,11 +23,66 @@ HELP = ("Could not download the dataset automatically.\n"
         "put them in {} and run again.")
 
 
+def class_distribution(labels):
+    labels = np.asarray(labels, dtype=int)
+    fake_count = int(np.count_nonzero(labels == 1))
+    return {
+        "real": int(np.count_nonzero(labels == 0)),
+        "fake": fake_count,
+        "fake_ratio": float(fake_count / len(labels)) if len(labels) else 0.0,
+    }
+
+
+def fingerprint_texts(texts):
+    digest = hashlib.sha256()
+    for text in texts:
+        encoded = str(text).encode("utf-8")
+        digest.update(len(encoded).to_bytes(8, "big"))
+        digest.update(encoded)
+    return digest.hexdigest()
+
+
 def _valid(path):
     try:
         return path.stat().st_size > 1_000_000 and {"title", "text"} <= set(pd.read_csv(path, nrows=2).columns)
     except Exception:
         return False
+
+
+def _title_key(title, row_id):
+    key = TITLE_KEY_RE.sub(" ", clean_light(str(title)).casefold()).strip()
+    return key or f"__empty_title_{row_id}"
+
+
+def _chronological_title_splits(frame):
+    """Keep title variants together and assign whole date groups in chronological order."""
+    groups = frame.groupby("title_key", sort=False).agg(
+        last_date=("split_date", "max"),
+        rows=("label", "size"),
+    )
+    date_sizes = groups.groupby("last_date")["rows"].sum().sort_index()
+    cumulative = date_sizes.cumsum().to_numpy()
+    cutoffs = []
+    for fraction in (TRAIN_SIZE, TRAIN_VAL_SIZE):
+        index = int(np.searchsorted(cumulative, round(len(frame) * fraction), side="left"))
+        if index >= len(date_sizes):
+            index = len(date_sizes) - 1
+        cutoffs.append(date_sizes.index[index])
+    if cutoffs[0] >= cutoffs[1]:
+        raise ValueError("Not enough distinct publication dates for chronological train/val/test splits.")
+
+    group_split = groups["last_date"].map(
+        lambda date: "train" if date <= cutoffs[0] else "val" if date <= cutoffs[1] else "test"
+    )
+    assignments = frame["title_key"].map(group_split)
+    splits = {name: frame.loc[assignments == name].copy() for name in ("train", "val", "test")}
+    for name, part in splits.items():
+        if part.empty or part["label"].nunique() != 2:
+            raise ValueError(
+                f"The chronological {name} split must contain both classes; "
+                "inspect the dataset dates or use a different dataset."
+            )
+    return splits, cutoffs
 
 
 def ensure_raw(raw_dir):
@@ -59,36 +123,63 @@ def build_splits(raw_dir, out_dir):
     df = pd.concat([true_df, fake_df], ignore_index=True)
     for c in ("title", "text"):
         df[c] = df[c].fillna("").astype(str)
+    if "date" not in df:
+        raise ValueError("Chronological evaluation requires a 'date' column in both raw CSV files.")
+    df["split_date"] = pd.to_datetime(df["date"], errors="coerce", format="mixed", utc=True)
+    invalid_dates = int(df["split_date"].isna().sum())
+    if invalid_dates:
+        print(f"  excluding {invalid_dates} rows with missing or invalid dates")
+        df = df.dropna(subset=["split_date"])
     print(f"  loaded {len(df)} articles; cleaning (removes Reuters datelines, links, boilerplate) ...")
     df["content_clean"] = (df["title"].map(clean_light) + ". " + df["text"].map(clean_light)).str.strip(". ").str.strip()
     n0 = len(df)
     df = df[df["content_clean"].str.split().str.len() >= MIN_WORDS]
     conflict = df.groupby("content_clean")["label"].nunique()
     df = df[~df["content_clean"].isin(conflict[conflict > 1].index)]
-    df = df.drop_duplicates(subset="content_clean").reset_index(drop=True)
+    df = df.sort_values("split_date", kind="stable").drop_duplicates(subset="content_clean", keep="last")
+    df["title_key"] = [_title_key(title, index) for index, title in zip(df.index, df["title"])]
+    title_conflict = df.groupby("title_key")["label"].nunique()
+    df = df[~df["title_key"].isin(title_conflict[title_conflict > 1].index)].reset_index(drop=True)
     print(f"  quality filters: {n0} -> {len(df)} rows; lemmatizing (1-3 min) ...")
     df["text_proc"] = df["content_clean"].map(preprocess_heavy)
     df = df[df["text_proc"].str.split().str.len() >= 5].reset_index(drop=True)
     if df.empty or df["label"].nunique() != 2 or df["label"].value_counts().min() < 2:
         raise ValueError("Not enough usable examples from both classes to create stratified train/val/test splits.")
-    cols = ["content_clean", "text_proc", "label"]
-    tv, test = train_test_split(df[cols], test_size=TEST_SIZE, stratify=df["label"], random_state=SEED)
-    train, val = train_test_split(tv, test_size=VAL_SIZE / (1 - TEST_SIZE), stratify=tv["label"], random_state=SEED)
+    splits, cutoffs = _chronological_title_splits(df)
     out_dir.mkdir(parents=True, exist_ok=True)
-    for name, part in (("train", train), ("val", val), ("test", test)):
-        part.reset_index(drop=True).to_csv(out_dir / f"{name}.csv", index=False)
+    counts = {}
+    label_counts = {}
+    for name, part in splits.items():
+        output = part[["content_clean", "text_proc", "label"]].reset_index(drop=True)
+        output.to_csv(out_dir / f"{name}.csv", index=False)
+        counts[name] = len(output)
+        label_counts[name] = class_distribution(part["label"].to_numpy())
         print(f"  {name:5s} {len(part):6d} rows | fake ratio {part['label'].mean():.3f}")
+    (out_dir / SPLIT_MANIFEST).write_text(json.dumps({
+        "strategy": SPLIT_STRATEGY,
+        "grouped_by": "normalized title",
+        "chronological_cutoffs": [cutoff.isoformat() for cutoff in cutoffs],
+        "rows": counts,
+        "class_distribution": label_counts,
+        "excluded_invalid_dates": invalid_dates,
+    }, indent=2), encoding="utf-8")
 
 
 def splits_exist(proc_dir):
     try:
+        proc_dir = Path(proc_dir)
+        manifest = json.loads((proc_dir / SPLIT_MANIFEST).read_text(encoding="utf-8"))
+        if manifest.get("strategy") != SPLIT_STRATEGY:
+            return False
         for name in ("train", "val", "test"):
-            path = Path(proc_dir) / f"{name}.csv"
+            path = proc_dir / f"{name}.csv"
             if not path.is_file() or path.stat().st_size == 0:
                 return False
-            frame = pd.read_csv(path, nrows=2)
-            if not {"text_proc", "label"} <= set(frame.columns):
+            frame = pd.read_csv(path)
+            if (not {"content_clean", "text_proc", "label"} <= set(frame.columns)
+                    or len(frame) != manifest.get("rows", {}).get(name)
+                    or frame["label"].nunique() != 2):
                 return False
-    except (OSError, pd.errors.ParserError, UnicodeDecodeError):
+    except (OSError, ValueError, KeyError, pd.errors.ParserError, UnicodeDecodeError):
         return False
     return True

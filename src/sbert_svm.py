@@ -1,6 +1,5 @@
 """Train, evaluate, and serve a calibrated SVM over Sentence-BERT embeddings."""
 import argparse
-import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,12 +8,13 @@ import joblib
 import numpy as np
 import pandas as pd
 from sklearn.calibration import CalibratedClassifierCV
-from sklearn.metrics import (accuracy_score, average_precision_score, confusion_matrix,
-                             f1_score, matthews_corrcoef, precision_recall_curve,
+from sklearn.metrics import (accuracy_score, average_precision_score, brier_score_loss, confusion_matrix,
+                             balanced_accuracy_score, f1_score, matthews_corrcoef,
                              precision_score, recall_score, roc_auc_score)
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import LinearSVC
+from src.data import SPLIT_STRATEGY, class_distribution, fingerprint_texts as _fingerprint
 
 MODEL_NAME = "SBERT + SVM"
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
@@ -23,15 +23,6 @@ ARTIFACT_NAME = "sbert_svm.joblib"
 MANIFEST_NAME = "sbert_svm_manifest.json"
 SEED = 42
 CS = (0.1, 1.0, 10.0, 100.0)
-
-
-def _fingerprint(texts):
-    digest = hashlib.sha256()
-    for text in texts:
-        encoded = text.encode("utf-8")
-        digest.update(len(encoded).to_bytes(8, "big"))
-        digest.update(encoded)
-    return digest.hexdigest()
 
 
 def _read_splits(proc_dir):
@@ -63,6 +54,56 @@ def _valid_embeddings(arrays, splits):
             return False
         dimensions.add(array.shape[1])
     return len(dimensions) == 1
+
+
+def load_cached_embeddings(proc_dir, results_dir):
+    """Load embeddings only when their text fingerprints match the current split files."""
+    proc_dir, embedding_dir = Path(proc_dir), Path(results_dir) / "embeddings"
+    try:
+        texts = {
+            name: pd.read_csv(proc_dir / f"{name}.csv", usecols=["content_clean"])
+            ["content_clean"].fillna("").astype(str).tolist()
+            for name in ("train", "val", "test")
+        }
+        manifest = json.loads((embedding_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError, pd.errors.ParserError, UnicodeDecodeError) as exc:
+        return None, f"Sentence-BERT cache unavailable: {type(exc).__name__}: {exc}"
+
+    fingerprints = {name: _fingerprint(items) for name, items in texts.items()}
+    if (manifest.get("model") != EMBEDDING_MODEL
+            or manifest.get("max_seq_length") != MAX_SEQ_LENGTH
+            or manifest.get("fingerprints") != fingerprints):
+        return None, "Sentence-BERT cache does not match the current processed splits."
+    try:
+        arrays = {
+            name: np.load(embedding_dir / f"sbert_{name}.npy", allow_pickle=False)
+            for name in texts
+        }
+    except (OSError, ValueError) as exc:
+        return None, f"Could not load Sentence-BERT cache: {type(exc).__name__}: {exc}"
+    if not _valid_embeddings(arrays, texts):
+        return None, "Sentence-BERT cache contains invalid shapes or values."
+    return arrays, None
+
+
+def is_trained_for_splits(model_dir, proc_dir):
+    """Return whether the saved classifier was evaluated on these exact split texts."""
+    model_dir = Path(model_dir)
+    if not (model_dir / ARTIFACT_NAME).is_file():
+        return False
+    try:
+        details = json.loads((model_dir / "sbert_svm_metrics.json").read_text(encoding="utf-8"))
+        splits = _read_splits(proc_dir)
+    except (OSError, ValueError, KeyError, pd.errors.ParserError, UnicodeDecodeError):
+        return False
+    fingerprints = {
+        name: _fingerprint(frame["content_clean"].tolist())
+        for name, frame in splits.items()
+    }
+    return (
+        details.get("embedding_model") == EMBEDDING_MODEL
+        and details.get("split_fingerprints") == fingerprints
+    )
 
 
 def _embeddings(splits, results_dir, reuse_existing=False):
@@ -122,30 +163,31 @@ def _embeddings(splits, results_dir, reuse_existing=False):
 
 
 def _best_threshold(labels, probabilities):
-    precision, recall, thresholds = precision_recall_curve(labels, probabilities)
-    if not len(thresholds):
-        return 0.5, float(f1_score(labels, probabilities >= 0.5))
-    f1 = 2 * precision[:-1] * recall[:-1] / np.maximum(precision[:-1] + recall[:-1], 1e-12)
-    index = int(np.argmax(f1))
-    return float(thresholds[index]), float(f1[index])
+    candidates = np.linspace(0.1, 0.9, 81)
+    scores = [f1_score(labels, probabilities >= threshold, average="macro") for threshold in candidates]
+    best = max(range(len(candidates)), key=lambda index: (scores[index], -abs(candidates[index] - 0.5)))
+    return float(candidates[best]), float(scores[best])
 
 
 def _score(labels, probabilities, threshold):
     predictions = probabilities >= threshold
     return {
         "accuracy": float(accuracy_score(labels, predictions)),
+        "balanced_accuracy": float(balanced_accuracy_score(labels, predictions)),
         "precision": float(precision_score(labels, predictions, zero_division=0)),
         "recall": float(recall_score(labels, predictions, zero_division=0)),
         "f1": float(f1_score(labels, predictions, zero_division=0)),
+        "macro_f1": float(f1_score(labels, predictions, average="macro", zero_division=0)),
         "roc_auc": float(roc_auc_score(labels, probabilities)),
         "pr_auc": float(average_precision_score(labels, probabilities)),
+        "brier": float(brier_score_loss(labels, probabilities)),
         "mcc": float(matthews_corrcoef(labels, predictions)),
         "confusion": confusion_matrix(labels, predictions).tolist(),
     }
 
 
 def _classifier(scale, c):
-    svm = LinearSVC(C=c, dual="auto", max_iter=10000, random_state=SEED)
+    svm = LinearSVC(C=c, dual="auto", max_iter=10000, random_state=SEED, class_weight="balanced")
     estimator = make_pipeline(StandardScaler(), svm) if scale else svm
     return CalibratedClassifierCV(estimator=estimator, method="sigmoid", cv=3, n_jobs=-1)
 
@@ -166,11 +208,12 @@ def run(proc_dir, model_dir, results_dir, reuse_existing_embeddings=False):
             probabilities = estimator.predict_proba(arrays["val"])[:, 1]
             threshold, val_f1 = _best_threshold(y_val, probabilities)
             val_auc = roc_auc_score(y_val, probabilities)
-            candidate = (val_f1, val_auc, scale, c, threshold, estimator)
+            candidate = (val_f1, val_auc, scale, c, threshold, estimator, probabilities)
             if best is None or candidate[:2] > best[:2]:
                 best = candidate
 
-    val_f1, val_auc, scale, c, threshold, estimator = best
+    val_f1, val_auc, scale, c, threshold, estimator, val_probabilities = best
+    validation_metrics = _score(y_val, val_probabilities, threshold)
     probabilities = estimator.predict_proba(arrays["test"])[:, 1]
     test_metrics = _score(y_test, probabilities, threshold)
     details = {
@@ -179,8 +222,16 @@ def run(proc_dir, model_dir, results_dir, reuse_existing_embeddings=False):
         "max_seq_length": MAX_SEQ_LENGTH,
         "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "dataset": {name: len(frame) for name, frame in splits.items()},
+        "class_distribution": {
+            name: class_distribution(frame["label"].to_numpy())
+            for name, frame in splits.items()
+        },
+        "split_fingerprints": {
+            name: _fingerprint(frame["content_clean"].tolist())
+            for name, frame in splits.items()
+        },
         "selected_params": {"scaler": scale, "C": c, "threshold": threshold},
-        "validation": {"f1": float(val_f1), "roc_auc": float(val_auc)},
+        "validation": validation_metrics,
         "test": test_metrics,
     }
 
@@ -203,6 +254,9 @@ def run(proc_dir, model_dir, results_dir, reuse_existing_embeddings=False):
         metrics = {}
     if not isinstance(metrics, dict):
         metrics = {}
+    metrics["dataset"] = details["dataset"]
+    metrics["class_distribution"] = details["class_distribution"]
+    metrics["split_strategy"] = SPLIT_STRATEGY
     metrics.setdefault("models", {})[MODEL_NAME] = test_metrics
     metrics.setdefault("extra_models", {})[MODEL_NAME] = {
         "selected_params": details["selected_params"],
@@ -213,7 +267,8 @@ def run(proc_dir, model_dir, results_dir, reuse_existing_embeddings=False):
     results_path = results_dir / "final_results.csv"
     row = pd.DataFrame({
         MODEL_NAME: {key: round(test_metrics[key], 4) for key in
-                     ("accuracy", "precision", "recall", "f1", "roc_auc", "pr_auc", "mcc")}
+                     ("accuracy", "balanced_accuracy", "macro_f1", "precision", "recall",
+                      "f1", "roc_auc", "pr_auc", "brier", "mcc")}
     }).T
     if results_path.exists():
         previous = pd.read_csv(results_path, index_col=0).drop(index=MODEL_NAME, errors="ignore")

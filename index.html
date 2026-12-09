@@ -61,7 +61,7 @@ footer{padding:22px 20px 40px;color:var(--mute);font-size:.85rem}
 <body>
 <header>
   <h1>Does this story read like real news?</h1>
-  <p>Paste an article. Two models trained on the ISOT dataset score how closely it matches real or fake reporting.</p>
+  <p>Paste an article. Available models trained on the ISOT dataset score how closely it matches real or fake reporting.</p>
   <span id="status" class="chip">Checking models...</span>
   <p id="demo" class="demo" hidden>Demo mode: these models were trained on synthetic text. Scores are meaningless. Run <code>python app.py</code> for the real model.</p>
 </header>
@@ -88,14 +88,14 @@ footer{padding:22px 20px 40px;color:var(--mute);font-size:.85rem}
 </main>
 <section class="panel similar-news" aria-live="polite">
   <h2>Similar news from our dataset</h2>
-  <p class="note">Content-based ranking: cleaned article text is compared with TF-IDF and cosine similarity. Similarity is not a fact-check.</p>
+  <p class="note">Ranked with word-bigram TF-IDF and Sentence-BERT when its verified embedding cache is available. Scores are ranking signals, not probabilities or fact-checks.</p>
   <div id="similar-results"><p class="empty">Enter an article and choose “Find similar news” to see the ranked list.</p></div>
 </section>
 <details id="perf" class="panel" hidden>
   <summary>How good are the models? (held-out test set)</summary>
   <div id="perfbody"></div>
 </details>
-<footer>The models learned the style of 2016-2017 US political news in ISOT. They do not check facts, so treat the score as a style signal, not proof.</footer>
+<footer>The models learned patterns in ISOT's 2015-2018 news sources and topics. They do not check facts, so treat the score as a style signal, not proof.</footer>
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -116,11 +116,24 @@ fetch("/api/health").then(r => r.json()).then(h => {
 
 fetch("/api/metrics").then(r => r.ok ? r.json() : null).then(m => {
   if (!m) return;
-  const cols = [["accuracy", "Accuracy"], ["precision", "Precision"], ["recall", "Recall"], ["f1", "F1"], ["roc_auc", "ROC-AUC"], ["mcc", "MCC"]];
+  const cols = [["accuracy", "Accuracy"], ["balanced_accuracy", "Balanced accuracy"], ["macro_f1", "Macro F1"],
+    ["precision", "Precision"], ["recall", "Recall"], ["f1", "Fake F1"], ["roc_auc", "ROC-AUC"],
+    ["pr_auc", "PR-AUC"], ["brier", "Brier"], ["mcc", "MCC"]];
   const rows = Object.entries(m.models).map(([n, v]) =>
-    `<tr><td>${esc(n)}</td>${cols.map(([k]) => `<td>${v[k].toFixed(4)}</td>`).join("")}</tr>`).join("");
+    `<tr><td>${esc(n)}</td>${cols.map(([k]) => `<td>${Number.isFinite(v[k]) ? v[k].toFixed(4) : "—"}</td>`).join("")}</tr>`).join("");
+  const fitRows = Object.entries(m.extra_models || {}).filter(([, v]) =>
+    Number.isFinite(v.train && v.train.macro_f1) && Number.isFinite(v.validation && v.validation.macro_f1))
+    .map(([name, v]) => `<tr><td>${esc(name)}</td><td>${v.train.macro_f1.toFixed(4)}</td>
+      <td>${v.validation.macro_f1.toFixed(4)}</td><td>${(v.train.macro_f1 - v.validation.macro_f1).toFixed(4)}</td></tr>`).join("");
+  const fitTable = fitRows ? `<h3>Train vs validation (macro F1)</h3>
+    <table><tr><th>Model</th><th>Train*</th><th>Validation</th><th>Gap*</th></tr>${fitRows}</table>
+    <p class="note">*Train scores are in-sample diagnostics, not generalization estimates. Validation is used for model selection and thresholding.</p>` : "";
+  const rates = Object.entries(m.class_distribution || {})
+    .filter(([, stats]) => Number.isFinite(stats.fake_ratio))
+    .map(([split, stats]) => `${esc(split)} ${(stats.fake_ratio * 100).toFixed(1)}% fake`).join(" · ");
   $("perfbody").innerHTML = `<table><tr><th>Model</th>${cols.map(c => `<th>${c[1]}</th>`).join("")}</tr>${rows}</table>
-    <p class="note">Trained on ${m.dataset.train} articles, tested on ${m.dataset.test} unseen ones. ISOT is easy, so high scores do not guarantee the same accuracy on other news sources.</p>`;
+    ${fitTable}
+    <p class="note">Train/validation/test use a chronological, title-grouped split (${esc(m.split_strategy || "legacy split")}). Fake-label share: ${rates || "not recorded"}. Hyperparameters are selected on validation; test is held out. ISOT is source/topic biased, so these scores do not guarantee accuracy on unseen publishers.</p>`;
   $("perf").hidden = false;
 });
 
@@ -158,7 +171,7 @@ $("go").onclick = async () => {
     if (d.words < 20) notes.push("Very short text. The models were trained on articles of 20+ words, so the score is less reliable.");
     if (d.unknown_rate > 0.15) notes.push("Many words are unfamiliar to the model, so the score is less reliable.");
     if (d.truncated) notes.push("Only the first 300 tokens were scored by the LSTM.");
-    if (!d.agree) notes.push("The two models disagree. Treat this result as uncertain.");
+    if (!d.agree) notes.push("The models disagree. Treat this result as uncertain.");
     const rows = Object.entries(d.models).map(([n, m]) => {
       const fakeScore = Math.min(0.99, Math.max(0.01, m.p_fake));
       const realScore = 1 - fakeScore;
@@ -198,12 +211,14 @@ $("recommend").onclick = async () => {
       out.innerHTML = `<p class="empty">No similar articles were found in the dataset.</p>`;
       return;
     }
-    out.innerHTML = d.results.map(item => `
+    const header = `<p class="note">Ranking method: ${esc(d.method)}. ${d.warning ? esc(d.warning) : ""}</p>`;
+    out.innerHTML = header + d.results.map(item => `
       <article class="recommendation">
         <div class="recommendation-meta">
           <b>#${item.rank}</b>
           <span class="${item.label}">${item.label === "fake" ? "Fake" : "Real"} in dataset</span>
-          <span>${(item.similarity * 100).toFixed(1)}% text similarity</span>
+          <span>${(item.similarity * 100).toFixed(1)}% match score</span>
+          ${item.semantic_similarity === null ? "" : `<span>SBERT ${item.semantic_similarity.toFixed(3)} · TF-IDF ${item.lexical_similarity.toFixed(3)}</span>`}
         </div>
         <p>${esc(item.snippet)}</p>
       </article>`).join("");
