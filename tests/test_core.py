@@ -7,7 +7,7 @@ from src.preprocessing import clean_light, preprocess_heavy
 from src.encoding import build_vocab, encode
 from src.demo_data import make_demo
 from src import data
-from webapp.server import create_app
+from app import Predictor, create_app
 
 
 def test_cleaning_removes_source_leak():
@@ -33,8 +33,20 @@ def test_splits_are_stratified_and_disjoint(tmp_path):
 
 def test_api_without_models(tmp_path):
     c = create_app(tmp_path).test_client()
-    assert c.get("/api/health").json["model_loaded"] is False
+    health = c.get("/api/health").json
+    assert health["model_loaded"] is False
+    assert "birnn" not in health
     assert c.post("/api/predict", json={"text": "hello"}).status_code == 503
+
+
+def test_homepage_serves_self_contained_ui(tmp_path):
+    response = create_app(tmp_path).test_client().get("/")
+
+    assert response.status_code == 200
+    assert b"<style>" in response.data
+    assert b"<script>" in response.data
+    assert b"app.js" not in response.data
+    assert b"style.css" not in response.data
 
 
 def test_api_loads_pickle_baseline(tmp_path):
@@ -65,20 +77,140 @@ def test_api_loads_pickle_baseline(tmp_path):
     assert c.post("/api/predict", data="[]", content_type="application/json").status_code == 400
 
 
-def test_predict_uses_birnn_when_it_is_the_only_model(tmp_path, monkeypatch):
-    from webapp import predictor as predictor_module
+def test_content_based_recommendations_rank_cleaned_articles(tmp_path):
+    import pandas as pd
+    from src.recommender import NewsRecommender
+
+    proc = tmp_path / "data" / "processed"
+    proc.mkdir(parents=True)
+    frames = {
+        "train": [
+            ("City council approves public transit plan after meeting", "city council approve public transit plan public meeting", 0),
+            ("Government unveils public transport funding policy", "government unveil public transport fund policy", 0),
+        ],
+        "val": [
+            ("New bus routes announced by local officials", "new bus route announce local official", 0),
+        ],
+        "test": [
+            ("Aliens secretly control every major world government", "alien secretly control every major world government", 1),
+        ],
+    }
+    for split, rows in frames.items():
+        pd.DataFrame(rows, columns=["content_clean", "text_proc", "label"]).to_csv(
+            proc / f"{split}.csv", index=False
+        )
+
+    recommender = NewsRecommender(proc)
+    result = recommender.recommend(
+        "City council transit update",
+        "Officials announced a public transportation plan after a meeting with local leaders.",
+    )
+
+    assert recommender.document_count == 4
+    assert result["results"][0]["label"] == "real"
+    assert "transit" in result["results"][0]["snippet"].lower()
+    assert all(item["similarity"] > 0 for item in result["results"])
+
+
+def test_recommendations_endpoint_is_independent_of_classifier(tmp_path):
+    import pandas as pd
+
+    proc = tmp_path / "data" / "processed"
+    proc.mkdir(parents=True)
+    for split, content in (
+        ("train", [("Public officials announce new transit policy", "public official announce new transit policy", 0),
+                   ("City leaders discuss bus routes", "city leader discuss bus route", 0)]),
+        ("val", [("Government updates public transport plans", "government update public transport plan", 0)]),
+        ("test", [("New local transit funding approved", "new local transit fund approve", 0)]),
+    ):
+        pd.DataFrame(content, columns=["content_clean", "text_proc", "label"]).to_csv(
+            proc / f"{split}.csv", index=False
+        )
+
+    client = create_app(tmp_path / "models").test_client()
+    response = client.post("/api/recommendations", json={
+        "title": "Public transit update",
+        "text": "Officials announced new plans for city transportation after a council meeting.",
+    })
+
+    assert response.status_code == 200
+    assert response.json["results"]
+    assert client.get("/api/health").json["recommendations_available"] is True
+
+
+def test_random_sample_endpoint_uses_only_test_split(tmp_path):
+    import pandas as pd
+
+    proc = tmp_path / "data" / "processed"
+    proc.mkdir(parents=True)
+    splits = {
+        "train": [("Training article about the economy", "training article economy", 0)],
+        "val": [("Validation article about science", "validation article science", 0)],
+        "test": [
+            ("Held out test story about elections", "held test story election", 1),
+            ("Another unseen test report from officials", "unseen test report official", 0),
+        ],
+    }
+    for split, rows in splits.items():
+        pd.DataFrame(rows, columns=["content_clean", "text_proc", "label"]).to_csv(
+            proc / f"{split}.csv", index=False
+        )
+
+    client = create_app(tmp_path / "models").test_client()
+    response = client.get("/api/sample")
+
+    assert response.status_code == 200
+    assert response.json["title"] == ""
+    assert response.json["text"] in {row[0] for row in splits["test"]}
+    assert response.json["text"] not in {row[0] for row in splits["train"] + splits["val"]}
+
+
+def test_predictor_ignores_birnn_checkpoint_and_metrics(tmp_path):
+    import json
+
+    (tmp_path / "best_model.pt.zip").touch()
+    (tmp_path / "metrics.json").write_text(json.dumps({
+        "models": {"BiRNN": {"f1": 0.9}, "LSTM": {"f1": 0.8}},
+        "extra_models": {"BiRNN": {"signature": "old"}},
+    }), encoding="utf-8")
+
+    predictor = Predictor(tmp_path)
+
+    assert not hasattr(predictor, "birnn")
+    assert "BiRNN" not in predictor.metrics["models"]
+    assert "BiRNN" not in predictor.metrics["extra_models"]
+
+
+def test_predict_uses_sbert_svm_when_it_is_the_only_model(tmp_path, monkeypatch):
+    import app as predictor_module
+
+    class Encoder:
+        def encode(self, texts, **kwargs):
+            assert texts == ["A cleaned title. A cleaned article with enough words to classify"]
+            return [[0.1, 0.2]]
+
+    class Estimator:
+        def predict_proba(self, embeddings):
+            assert embeddings == [[0.1, 0.2]]
+            return [[0.48, 0.52]]
 
     monkeypatch.setattr(predictor_module, "clean_light", lambda text: text)
     monkeypatch.setattr(predictor_module, "preprocess_heavy", lambda text: "one two three four five six")
-    monkeypatch.setattr("src.birnn.predict", lambda bundle, texts: [0.8])
-    pred = predictor_module.Predictor(tmp_path)
-    pred.birnn = object()
-    pred.birnn_bundle = {}
+    monkeypatch.setattr(
+        "src.sbert_svm.load_for_serving",
+        lambda model_dir: {
+            "encoder": Encoder(),
+            "estimator": Estimator(),
+            "threshold": 0.55,
+        },
+    )
+    (tmp_path / "sbert_svm.joblib").touch()
+    predictor = predictor_module.Predictor(tmp_path)
+    result = predictor.predict("A cleaned title", "A cleaned article with enough words to classify.")
 
-    result = pred.predict("", "article text")
-
-    assert result["primary"] == "BiRNN"
-    assert result["label"] == "fake"
+    assert result["primary"] == "SBERT + SVM"
+    assert result["label"] == "real"
+    assert result["models"]["SBERT + SVM"]["threshold"] == 0.55
 
 
 def test_splits_exist_rejects_invalid_csv(tmp_path):
@@ -105,7 +237,7 @@ def test_app_does_not_open_browser_by_default(monkeypatch, tmp_path):
     monkeypatch.setattr(data, "ensure_raw", lambda path: None)
     monkeypatch.setattr(data, "splits_exist", lambda path: True)
     monkeypatch.setattr(train, "is_trained", lambda path: True)
-    monkeypatch.setattr("webapp.server.create_app", lambda path: StubApp())
+    monkeypatch.setattr(launcher, "create_app", lambda path: StubApp())
     monkeypatch.setattr(launcher.threading, "Timer", timer)
     monkeypatch.setattr(launcher.webbrowser, "open", lambda url: pytest.fail("Browser should not open"))
     monkeypatch.setattr(sys, "argv", ["app.py"])

@@ -1,0 +1,9 @@
+model,family,isot_f1_reported_in_paper
+LR,Traditional ML (TF-IDF),0.99
+SVM,Traditional ML (TF-IDF),0.99
+NB,Traditional ML (TF-IDF),0.96
+CNN,DL from scratch (Word2Vec),0.96
+BiLSTM,DL from scratch (Word2Vec),0.97
+CNN-BERT,DL (BERT embeddings),0.99
+BERT (bert-base-cased),Fine-tuned Transformer,1.00
+DeBERTa (deberta-base),Fine-tuned Transformer,1.00

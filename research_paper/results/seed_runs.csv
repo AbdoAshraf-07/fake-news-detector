@@ -1,0 +1,16 @@
+model,seed,accuracy,f1,mcc
+Paper SVM (TF-IDF),42,0.9848,0.9831,0.9694
+Ours SVM (cased),42,0.9943,0.9937,0.9885
+Ours SVM (cased+style),42,0.9952,0.9947,0.9903
+Paper SVM (TF-IDF),43,0.9837,0.9819,0.967
+Ours SVM (cased),43,0.9948,0.9942,0.9895
+Ours SVM (cased+style),43,0.9969,0.9966,0.9937
+Paper SVM (TF-IDF),44,0.9819,0.9798,0.9634
+Ours SVM (cased),44,0.9929,0.9921,0.9856
+Ours SVM (cased+style),44,0.9949,0.9944,0.9898
+Paper SVM (TF-IDF),45,0.9847,0.9829,0.9691
+Ours SVM (cased),45,0.9951,0.9945,0.9901
+Ours SVM (cased+style),45,0.997,0.9967,0.994
+Paper SVM (TF-IDF),46,0.9841,0.9823,0.9678
+Ours SVM (cased),46,0.9944,0.9938,0.9887
+Ours SVM (cased+style),46,0.9964,0.996,0.9927

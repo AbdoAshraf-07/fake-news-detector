@@ -1,6 +1,7 @@
 data/raw/*.csv
 data/processed/*.csv
 results/embeddings/*.npy
+results/embeddings/sbert_svm_manifest.json
 results/rnn/*.keras
 results/rnn/*.npz
 models/*.keras

@@ -1,0 +1,39 @@
+{
+  "model": "SBERT + SVM",
+  "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+  "max_seq_length": 256,
+  "trained_at": "2026-12-08T23:21:01+00:00",
+  "dataset": {
+    "train": 27010,
+    "val": 5788,
+    "test": 5789
+  },
+  "selected_params": {
+    "scaler": true,
+    "C": 0.1,
+    "threshold": 0.4735301329991695
+  },
+  "validation": {
+    "f1": 0.9611239414934566,
+    "roc_auc": 0.9932646580767736
+  },
+  "test": {
+    "accuracy": 0.9590602867507342,
+    "precision": 0.9647335423197492,
+    "recall": 0.94365657339977,
+    "f1": 0.9540786669250145,
+    "roc_auc": 0.9925027300274086,
+    "pr_auc": 0.9917926640832853,
+    "mcc": 0.9173357612202403,
+    "confusion": [
+      [
+        3090,
+        90
+      ],
+      [
+        147,
+        2462
+      ]
+    ]
+  }
+}
